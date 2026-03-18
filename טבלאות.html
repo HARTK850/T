@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>מנהל טבלה מקצועי - ניהול פרויקטים</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #f0f2f5;
+            padding: 20px;
+        }
+        .toolbar {
+            background: #ffffff;
+            padding: 15px;
+            border-radius: 12px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.05);
+            margin-bottom: 20px;
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+            align-items: center;
+        }
+        .table-wrapper {
+            background: white;
+            border-radius: 12px;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.1);
+            overflow-x: auto;
+            max-height: 60vh;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            min-width: 800px;
+        }
+        th, td {
+            border: 1px solid #dee2e6;
+            padding: 10px;
+            min-width: 120px;
+        }
+        th {
+            background-color: #f8f9fa;
+            position: sticky;
+            top: 0;
+            z-index: 10;
+        }
+        .cell-content {
+            min-height: 24px;
+            outline: none;
+        }
+        .btn {
+            padding: 8px 14px;
+            border-radius: 6px;
+            font-weight: 600;
+            cursor: pointer;
+            border: 1px solid #e2e8f0;
+            background: white;
+            transition: all 0.2s;
+            font-size: 13px;
+        }
+        .btn:hover { background: #f8fafc; }
+        .btn-blue { background: #2563eb; color: white; border: none; }
+        .btn-green { background: #16a34a; color: white; border: none; }
+        .projects-sidebar {
+            background: white;
+            padding: 15px;
+            border-radius: 12px;
+            width: 250px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.05);
+        }
+        .project-item {
+            padding: 8px;
+            margin-bottom: 5px;
+            border-radius: 6px;
+            cursor: pointer;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .project-item:hover { background: #f1f5f9; }
+        .project-active { background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; }
+        input[type="checkbox"] { width: 18px; height: 18px; }
+    </style>
+</head>
+<body class="flex flex-col md:flex-row gap-6">
+
+    <!-- ניהול פרויקטים -->
+    <div class="projects-sidebar shrink-0">
+        <h2 class="font-bold text-lg mb-4 border-bottom">הטבלאות שלי</h2>
+        <button class="btn btn-blue w-full mb-4" onclick="createNewProject()">+ טבלה חדשה</button>
+        <div id="projectList">
+            <!-- רשימת פרויקטים -->
+        </div>
+    </div>
+
+    <!-- אזור עבודה ראשי -->
+    <div class="flex-1 overflow-hidden">
+        <div class="flex justify-between items-center mb-4">
+            <div>
+                <h1 id="currentProjectTitle" class="text-2xl font-bold text-gray-800">טבלה ללא שם</h1>
+                <p class="text-xs text-gray-500">ניתן להשתמש ב-Ctrl+Z לביטול ו-Ctrl+Y לביצוע מחדש</p>
+            </div>
+            <div id="saveIndicator" class="text-green-600 font-medium hidden">✓ נשמר</div>
+        </div>
+
+        <div class="toolbar">
+            <button class="btn" title="ביטול (Ctrl+Z)" onclick="undo()">↩ ביטול</button>
+            <button class="btn" title="ביצוע מחדש (Ctrl+Y)" onclick="redo()">↪ שוב</button>
+            <div class="h-6 w-px bg-gray-200 mx-1"></div>
+            <button class="btn btn-blue" onclick="addRow()">+ שורה</button>
+            <button class="btn btn-blue" onclick="addColumn()">+ עמודה</button>
+            <button class="btn bg-orange-50 text-orange-700" onclick="addCheckboxToActive()">הוסף 'וי'</button>
+            
+            <div class="flex items-center gap-2 mr-auto">
+                <select id="fontSizeSelect" onchange="applyStyle()" class="border rounded p-1 text-sm">
+                    <option value="12px">12</option>
+                    <option value="14px">14</option>
+                    <option value="16px" selected>16</option>
+                    <option value="20px">20</option>
+                    <option value="24px">24</option>
+                </select>
+                <button class="btn px-2" onclick="setAlign('center')">↔</button>
+                <button class="btn btn-green" onclick="exportToExcel()">אקסל (XLSX)</button>
+            </div>
+        </div>
+
+        <div class="table-wrapper">
+            <table id="mainTable">
+                <thead><tr id="headerRow"></tr></thead>
+                <tbody id="tableBody"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <script>
+        let currentProjectId = 'default';
+        let projects = JSON.parse(localStorage.getItem('tableProjects')) || {
+            'default': { name: 'טבלה ראשונה', data: { headers: ['שם', 'פרטים'], rows: [[{type:'text', value:'-'}, {type:'text', value:'-'}]] } }
+        };
+        
+        let undoStack = [];
+        let redoStack = [];
+        let isInternalUpdate = false;
+
+        window.onload = () => {
+            renderProjectList();
+            loadProject(currentProjectId);
+            setupGlobalListeners();
+        };
+
+        function setupGlobalListeners() {
+            // האזנה למקלדת (Undo/Redo)
+            document.addEventListener('keydown', (e) => {
+                if (e.ctrlKey && e.key === 'z') { e.preventDefault(); undo(); }
+                if (e.ctrlKey && e.key === 'y') { e.preventDefault(); redo(); }
+            });
+
+            // האזנה לשינויים בטבלה
+            document.getElementById('mainTable').addEventListener('input', () => {
+                if (!isInternalUpdate) saveStateToHistory();
+            });
+            document.getElementById('mainTable').addEventListener('change', () => {
+                if (!isInternalUpdate) saveStateToHistory();
+            });
+            
+            // שמירת תא אחרון
+            document.addEventListener('focusin', (e) => {
+                if (e.target.classList.contains('cell-content') || e.target.tagName === 'TH') {
+                    window.lastFocusedCell = e.target;
+                }
+            });
+        }
+
+        function saveStateToHistory() {
+            const currentState = serializeTable();
+            // אם המצב השתנה מהאחרון בהיסטוריה
+            if (undoStack.length === 0 || JSON.stringify(undoStack[undoStack.length - 1]) !== JSON.stringify(currentState)) {
+                undoStack.push(currentState);
+                if (undoStack.length > 50) undoStack.shift(); // הגבלה ל-50 צעדים
+                redoStack = []; // ניקוי ה-Redo ברגע שיש פעולה חדשה
+                autoSave();
+            }
+        }
+
+        function undo() {
+            if (undoStack.length > 1) {
+                redoStack.push(undoStack.pop());
+                applyState(undoStack[undoStack.length - 1]);
+            }
+        }
+
+        function redo() {
+            if (redoStack.length > 0) {
+                const nextState = redoStack.pop();
+                undoStack.push(nextState);
+                applyState(nextState);
+            }
+        }
+
+        function serializeTable() {
+            return {
+                headers: Array.from(document.getElementById('headerRow').cells).map(cell => cell.innerText),
+                rows: Array.from(document.getElementById('tableBody').rows).map(row => {
+                    return Array.from(row.cells).map(td => {
+                        const checkbox = td.querySelector('input[type="checkbox"]');
+                        if (checkbox) return { type: 'checkbox', checked: checkbox.checked };
+                        return { type: 'text', value: td.querySelector('.cell-content').innerText };
+                    });
+                }),
+                style: {
+                    fontSize: document.getElementById('fontSizeSelect').value,
+                    textAlign: document.getElementById('mainTable').style.textAlign
+                }
+            };
+        }
+
+        function applyState(state) {
+            isInternalUpdate = true;
+            loadTableUI(state);
+            isInternalUpdate = false;
+            autoSave();
+        }
+
+        function autoSave() {
+            projects[currentProjectId].data = serializeTable();
+            localStorage.setItem('tableProjects', JSON.stringify(projects));
+            
+            const indicator = document.getElementById('saveIndicator');
+            indicator.style.display = 'block';
+            setTimeout(() => indicator.style.display = 'none', 800);
+        }
+
+        function renderProjectList() {
+            const list = document.getElementById('projectList');
+            list.innerHTML = '';
+            for (let id in projects) {
+                const div = document.createElement('div');
+                div.className = `project-item ${id === currentProjectId ? 'project-active' : ''}`;
+                div.innerHTML = `
+                    <span onclick="loadProject('${id}')" class="truncate flex-1">${projects[id].name}</span>
+                    <button onclick="deleteProject('${id}')" class="text-red-400 hover:text-red-600 ml-2">×</button>
+                `;
+                list.appendChild(div);
+            }
+        }
+
+        function createNewProject() {
+            const name = prompt("שם הטבלה החדשה:") || "טבלה ללא שם";
+            const id = 'proj_' + Date.now();
+            projects[id] = {
+                name: name,
+                data: { headers: ['שם', 'פרטים'], rows: [[{type:'text', value:'-'}, {type:'text', value:'-'}]] }
+            };
+            loadProject(id);
+            renderProjectList();
+        }
+
+        function loadProject(id) {
+            currentProjectId = id;
+            document.getElementById('currentProjectTitle').innerText = projects[id].name;
+            const data = projects[id].data;
+            undoStack = [JSON.parse(JSON.stringify(data))];
+            redoStack = [];
+            loadTableUI(data);
+            renderProjectList();
+        }
+
+        function loadTableUI(data) {
+            const headerRow = document.getElementById('headerRow');
+            const tableBody = document.getElementById('tableBody');
+            
+            headerRow.innerHTML = '';
+            data.headers.forEach(h => {
+                const th = document.createElement('th');
+                th.contentEditable = "true";
+                th.innerText = h;
+                headerRow.appendChild(th);
+            });
+
+            tableBody.innerHTML = '';
+            data.rows.forEach(rowData => {
+                const tr = document.createElement('tr');
+                rowData.forEach(cell => {
+                    tr.appendChild(createCellUI(cell));
+                });
+                tableBody.appendChild(tr);
+            });
+
+            if (data.style) {
+                document.getElementById('fontSizeSelect').value = data.style.fontSize || '16px';
+                document.getElementById('mainTable').style.fontSize = data.style.fontSize;
+                document.getElementById('mainTable').style.textAlign = data.style.textAlign;
+            }
+        }
+
+        function createCellUI(cellData = {type:'text', value:'-'}) {
+            const td = document.createElement('td');
+            const div = document.createElement('div');
+            div.className = 'cell-content';
+            if (cellData.type === 'checkbox') {
+                div.contentEditable = "false";
+                div.innerHTML = `<div class="flex justify-center"><input type="checkbox" ${cellData.checked ? 'checked' : ''}></div>`;
+            } else {
+                div.contentEditable = "true";
+                div.innerText = cellData.value;
+            }
+            td.appendChild(div);
+            return td;
+        }
+
+        function addRow() {
+            const row = document.createElement('tr');
+            const colCount = document.getElementById('headerRow').cells.length;
+            for (let i = 0; i < colCount; i++) row.appendChild(createCellUI());
+            document.getElementById('tableBody').appendChild(row);
+            saveStateToHistory();
+        }
+
+        function addColumn() {
+            const th = document.createElement('th');
+            th.contentEditable = "true";
+            th.innerText = "עמודה חדשה";
+            document.getElementById('headerRow').appendChild(th);
+            Array.from(document.getElementById('tableBody').rows).forEach(row => row.appendChild(createCellUI()));
+            saveStateToHistory();
+        }
+
+        function addCheckboxToActive() {
+            if (window.lastFocusedCell && window.lastFocusedCell.classList.contains('cell-content')) {
+                window.lastFocusedCell.innerHTML = '<div class="flex justify-center"><input type="checkbox"></div>';
+                window.lastFocusedCell.contentEditable = "false";
+                saveStateToHistory();
+            }
+        }
+
+        function deleteProject(id) {
+            if (Object.keys(projects).length <= 1) return alert("חובה להשאיר לפחות טבלה אחת.");
+            if (confirm("למחוק את הטבלה הזו לצמיתות?")) {
+                delete projects[id];
+                if (currentProjectId === id) currentProjectId = Object.keys(projects)[0];
+                localStorage.setItem('tableProjects', JSON.stringify(projects));
+                loadProject(currentProjectId);
+                renderProjectList();
+            }
+        }
+
+        function applyStyle() {
+            document.getElementById('mainTable').style.fontSize = document.getElementById('fontSizeSelect').value;
+            saveStateToHistory();
+        }
+
+        function setAlign(dir) {
+            const current = document.getElementById('mainTable').style.textAlign;
+            const next = current === 'center' ? 'right' : 'center';
+            document.getElementById('mainTable').style.textAlign = next;
+            saveStateToHistory();
+        }
+
+        function exportToExcel() {
+            const wb = XLSX.utils.book_new();
+            const dataArr = [];
+            dataArr.push(Array.from(document.getElementById('headerRow').cells).map(c => c.innerText));
+            Array.from(document.getElementById('tableBody').rows).forEach(row => {
+                dataArr.push(Array.from(row.cells).map(td => {
+                    const cb = td.querySelector('input[type="checkbox"]');
+                    return cb ? (cb.checked ? "V" : "") : td.innerText;
+                }));
+            });
+            const ws = XLSX.utils.aoa_to_sheet(dataArr);
+            XLSX.utils.book_append_sheet(wb, ws, "Data");
+            XLSX.writeFile(wb, `${projects[currentProjectId].name}.xlsx`);
+        }
+    </script>
+</body>
+</html>
